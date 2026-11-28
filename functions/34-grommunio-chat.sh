@@ -36,31 +36,32 @@
 #     is not in the package; the database is created by dbconfig-common instead.
 
 # Wires up Keycloak SSO for chat via grommunio's own official adaptor
-# (setup-gk-app-g-chat, run through grommunio-auth-manage). That script is
-# correct in every respect except one: it writes GitLabSettings.Scope as
-# "read_user" (confirmed live 2026-11-29 by reading the actual installed
-# script, owned by the grommunio-chat-v10 package itself - CORRECTS an
-# earlier assumption here that it wrote "openid profile email"; it does
-# not, at least not in this installed version). "read_user" is a bare
-# GitLab API scope name, carried over unmodified from GitLab's own OAuth2
-# convention - it is not one of this realm's actually configured scopes
-# (confirmed via the public /.well-known/openid-configuration
-# scopes_supported list: openid, email, profile, address, phone, roles,
-# ... - no "read_user" among them), so Keycloak has nothing to grant for
-# it and the userinfo response ends up incomplete. Separately, ANY Scope
-# containing the literal substring "openid" also fails outright:
-# Mattermost's own getSSOProvider() silently redirects such a Scope to a
-# separate OpenID Connect provider - one that grommunio-chat-v10 never
-# compiles in (confirmed via `strings` on the live binary and via
-# grommunio's own chat source, github.com/grommunio/grommunio-chat) -
-# failing with "... SSO through OAuth 2.0 not available on this server."
-# Fix either way: set Scope to "profile email" afterwards - both are
-# real, configured scopes for this realm, and Keycloak returns full
-# userinfo with them, no "openid" substring to trip the redirect either.
-# Also patched the installed setup-gk-app-g-chat script directly on
-# testvps to write "profile email" to begin with (2026-11-29) - but that
-# file belongs to grommunio-chat-v10 and will revert on its next
-# package upgrade, so the override below remains the real, durable fix.
+# (setup-gk-app-g-chat, run through grommunio-auth-manage). That script
+# writes GitLabSettings.Scope as "read_user" (confirmed live 2026-11-29
+# by reading the actual installed script, owned by the
+# grommunio-chat-v10 package itself - CORRECTS an earlier assumption
+# here that it wrote "openid profile email"; it does not, at least not
+# in this installed version). "read_user" is a bare GitLab API scope
+# name, carried over unmodified from GitLab's own OAuth2 convention,
+# and is NOT itself a configured client scope in this realm (checked
+# directly with kcadm.sh: no such client-scope exists) - but this is
+# harmless, not a bug: the grommunio-chat client has fullScopeAllowed
+# = true (confirmed with kcadm.sh), so Keycloak grants every assigned
+# claim mapper regardless of the requested Scope string's content. The
+# ONLY thing that actually matters is the separate, real bug: any
+# Scope containing the literal substring "openid" fails outright,
+# because Mattermost's own getSSOProvider() silently redirects such a
+# Scope to a separate OpenID Connect provider - one that
+# grommunio-chat-v10 never compiles in (confirmed via `strings` on the
+# live binary and via grommunio's own chat source,
+# github.com/grommunio/grommunio-chat) - failing with "... SSO through
+# OAuth 2.0 not available on this server." grommunio's own "read_user"
+# default already avoids this substring and works fine as-is; this
+# override to "profile email" is not a required fix over grommunio's
+# own default, just an equally-valid alternative value already proven
+# working end-to-end (2026-10-31) - kept as the known-good value this
+# script asserts, rather than switching back to depend on exactly
+# matching whatever grommunio's own adaptor happens to write.
 #
 # Also adds the two claim mappers grommunio's adaptor never creates (needed
 # since grommunio-admin-api's OAuth parser requires a numeric "id" claim, which
