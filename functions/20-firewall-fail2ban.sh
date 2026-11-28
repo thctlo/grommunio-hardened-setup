@@ -369,6 +369,32 @@ if [[ "$FW_BACKEND" == "firewalld" ]]; then
     # doesn't conflict with anything grommunio-setup (step 30) does later.
     firewall-cmd --permanent --zone="$ZONE" --add-port=465/tcp >/dev/null 2>&1 || true
 
+    # Default-closed ports, operator decision 2026-11-29: plain POP3
+    # (110) and plain IMAP (143) are never needed once their TLS
+    # counterparts (995, 993, already handled above/by grommunio-setup)
+    # exist, and the admin UI's plain-HTTP listener (8080) should stay
+    # closed now that 8443 (TLS) covers the same thing - confirmed live
+    # on testvps that closing 8080 does not affect 8443 at all.
+    #
+    # IMPORTANT ORDERING GOTCHA: grommunio-setup's own firewall-opening
+    # code (step 30, which runs AFTER this step) unconditionally opens
+    # 110/143/8080 itself (see the comment above this block) - removing
+    # them HERE, before step 30 runs, only has any lasting effect on a
+    # server where step 30 is skipped or has already run before (e.g.
+    # a replay on an existing install). On a genuinely fresh install
+    # that runs every step in order, step 30 reopens all three right
+    # after this step closes them - 60-boot-order.sh (the last step)
+    # removes them again at the very end for that reason, so the final
+    # state is correct either way; this removal here is not redundant
+    # with that - it is what actually takes effect on a replay run,
+    # same as every other idempotent step in this file.
+    for p in 110 143 8080; do
+        if firewall-cmd --permanent --zone="$ZONE" --query-port="${p}/tcp" >/dev/null 2>&1; then
+            firewall-cmd --permanent --zone="$ZONE" --remove-port="${p}/tcp" >/dev/null
+            log "Closed port ${p}/tcp (plain POP3/IMAP/admin-HTTP, not needed - see comment above)."
+        fi
+    done
+
     # WHITELIST_IPS get FULL access (no port restriction) — not just SSH.
     # Found live 2026-09-30: this had silently only ever granted port 22,
     # contradicting this file's own documented intent above ("array of IPs

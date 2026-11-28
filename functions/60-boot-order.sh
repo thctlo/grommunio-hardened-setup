@@ -323,4 +323,27 @@ EOF
 fi
 
 log "[ OK ] Boot order set. Test it with a reboot: the admin API must not report a database error at boot, and nginx must not return 502 at boot."
+
+# ============================================================
+# Re-close 110/143/8080, in case grommunio-setup (step 30) reopened
+# them after 20-firewall-fail2ban.sh already closed them. This is the
+# step that guarantees the end state on a genuinely fresh install
+# that runs every step in order - see that file's own comment for the
+# full ordering explanation. A no-op on a replay where step 20's own
+# removal already stuck.
+# ============================================================
+local ZONE_FINAL
+ZONE_FINAL="$(firewall-cmd --get-default-zone 2>/dev/null || echo public)"
+local p reopened=0
+for p in 110 143 8080; do
+    if firewall-cmd --permanent --zone="$ZONE_FINAL" --query-port="${p}/tcp" >/dev/null 2>&1; then
+        firewall-cmd --permanent --zone="$ZONE_FINAL" --remove-port="${p}/tcp" >/dev/null
+        log "Closed port ${p}/tcp again (grommunio-setup had reopened it - see 20-firewall-fail2ban.sh)."
+        reopened=1
+    fi
+done
+if [[ "$reopened" -eq 1 ]]; then
+    firewall-cmd --reload >/dev/null || die "firewall-cmd --reload failed after the final port closure."
+    log "[ OK ] Firewall reloaded after re-closing 110/143/8080."
+fi
 }
