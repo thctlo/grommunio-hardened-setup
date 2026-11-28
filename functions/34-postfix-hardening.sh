@@ -335,22 +335,77 @@ else
     log "[ OK ] smtpd_sender_login_maps already set."
 fi
 
-local CUR_SENDER_RESTRICTIONS3
+# reject_authenticated_sender_login_mismatch only has any effect on a
+# SASL-authenticated session (submission/submissions) - the plain
+# inbound smtp service (port 25) never offers SASL, so Postfix just
+# logs a harmless "ignored: no SASL support" notice for it, once per
+# message. Originally this restriction was appended to the GLOBAL
+# smtpd_sender_restrictions (simpler), which made that notice fire on
+# EVERY inbound message (~50/day on normal volume) for no benefit.
+# Found and fixed live on testvps 2026-11-28: scope it to
+# submission/submissions only, via a dedicated main.cf variable -
+# master.cf's "-o name=value" short form cannot contain whitespace
+# (confirmed the hard way live: a raw space in the check_sender_access
+# value crashes smtpd on every start with "fatal: unexpected
+# command-line argument", see master(5) - must reference a $variable
+# instead, whitespace in main.cf itself is fine).
+local CUR_SENDER_RESTRICTIONS3 SUBMISSION_SENDER_RESTRICTIONS_VALUE
 CUR_SENDER_RESTRICTIONS3="$(postconf -h smtpd_sender_restrictions)"
+
+# Migrate away from the old global placement, if an earlier run of
+# this script (before 2026-11-28) put it there directly.
 if grep -qw 'reject_authenticated_sender_login_mismatch' <<< "$CUR_SENDER_RESTRICTIONS3"; then
-    log "[ OK ] smtpd_sender_restrictions already has reject_authenticated_sender_login_mismatch."
+    [[ "$changed" -eq 1 ]] || backup_file "$MAIN_CF"
+    CUR_SENDER_RESTRICTIONS3="$(sed -E 's/(^|,)reject_authenticated_sender_login_mismatch(,|$)/\2/; s/^,//; s/,$//' <<< "$CUR_SENDER_RESTRICTIONS3")"
+    postconf -e "smtpd_sender_restrictions = ${CUR_SENDER_RESTRICTIONS3}"
+    changed=1
+    log "Removed reject_authenticated_sender_login_mismatch from the global smtpd_sender_restrictions (migrating to submission-only, below)."
+fi
+
+if grep -qw 'permit_sasl_authenticated' <<< "$CUR_SENDER_RESTRICTIONS3"; then
+    SUBMISSION_SENDER_RESTRICTIONS_VALUE="$(sed -E 's/(^|,)permit_sasl_authenticated(,|$)/\1reject_authenticated_sender_login_mismatch,permit_sasl_authenticated\2/' <<< "$CUR_SENDER_RESTRICTIONS3")"
+else
+    SUBMISSION_SENDER_RESTRICTIONS_VALUE="reject_authenticated_sender_login_mismatch${CUR_SENDER_RESTRICTIONS3:+,$CUR_SENDER_RESTRICTIONS3}"
+fi
+
+if [[ "$(postconf -h submission_sender_restrictions 2>/dev/null)" == "$SUBMISSION_SENDER_RESTRICTIONS_VALUE" ]]; then
+    log "[ OK ] submission_sender_restrictions already correct."
 else
     [[ "$changed" -eq 1 ]] || backup_file "$MAIN_CF"
-    local NEW_SENDER_RESTRICTIONS3
-    if grep -qw 'permit_sasl_authenticated' <<< "$CUR_SENDER_RESTRICTIONS3"; then
-        NEW_SENDER_RESTRICTIONS3="$(sed -E 's/(^|,)permit_sasl_authenticated(,|$)/\1reject_authenticated_sender_login_mismatch,permit_sasl_authenticated\2/' <<< "$CUR_SENDER_RESTRICTIONS3")"
-    else
-        NEW_SENDER_RESTRICTIONS3="reject_authenticated_sender_login_mismatch${CUR_SENDER_RESTRICTIONS3:+,$CUR_SENDER_RESTRICTIONS3}"
-    fi
-    postconf -e "smtpd_sender_restrictions = ${NEW_SENDER_RESTRICTIONS3}"
+    postconf -e "submission_sender_restrictions = ${SUBMISSION_SENDER_RESTRICTIONS_VALUE}"
     changed=1
-    log "Inserted reject_authenticated_sender_login_mismatch before permit_sasl_authenticated in smtpd_sender_restrictions."
+    log "Set submission_sender_restrictions (includes reject_authenticated_sender_login_mismatch before permit_sasl_authenticated)."
 fi
+
+local MASTER_CF="/etc/postfix/master.cf"
+local SERVICE_NAME_FOUND SERVICE_LINE
+for SERVICE_NAME_FOUND in submission submissions; do
+    SERVICE_LINE="$(grep -E "^${SERVICE_NAME_FOUND}[[:space:]]+inet" "$MASTER_CF" | head -n1 || true)"
+    [[ -z "$SERVICE_LINE" ]] && continue
+
+    if awk -v name="$SERVICE_NAME_FOUND" '
+        /^[^ \t#]/ { in_block = ($1 == name && $2 == "inet") }
+        in_block && /smtpd_sender_restrictions=/ { found = 1 }
+        END { exit !found }
+    ' "$MASTER_CF"; then
+        log "[ OK ] ${SERVICE_NAME_FOUND}/inet already has its own smtpd_sender_restrictions override."
+    else
+        backup_file "$MASTER_CF"
+        awk -v name="$SERVICE_NAME_FOUND" '
+            /^[^ \t#]/ {
+                if (in_block) print "    -o smtpd_sender_restrictions=$submission_sender_restrictions"
+                in_block = ($1 == name && $2 == "inet")
+                print; next
+            }
+            { print }
+            END { if (in_block) print "    -o smtpd_sender_restrictions=$submission_sender_restrictions" }
+        ' "$MASTER_CF" > "${MASTER_CF}.tmp" && mv "${MASTER_CF}.tmp" "$MASTER_CF"
+        postfix check || die "postfix check failed after adding the smtpd_sender_restrictions override to ${SERVICE_NAME_FOUND}/inet - restore ${MASTER_CF}.bak.* and investigate before retrying."
+        finalize_backup "$MASTER_CF"
+        changed=1
+        log "[ OK ] Added smtpd_sender_restrictions override to ${SERVICE_NAME_FOUND}/inet."
+    fi
+done
 
 # myhostname override: Postfix's OWN identity (HELO/EHLO, SASL domain,
 # banner) - only set explicitly when step 10 determined a SEPARATE
