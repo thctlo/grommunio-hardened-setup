@@ -695,8 +695,26 @@ log "Wrote $OVERRIDE_FILE"
 log "Validating fail2ban configuration..."
 fail2ban-client -t
 
+# REAL BUG FOUND 2026-11-30: postfix-abuse and postfix-postscreen were
+# missing from this call, unlike every other custom jail here. Without a
+# PERMANENT firewalld_jail_sets() rule, these two fell back entirely to
+# fail2ban's own stock firewallcmd-ipset action, whose actionstart adds
+# its REJECT direct-rule WITHOUT --permanent - fine until the next
+# `firewall-cmd --reload` for ANY reason (not just this step's own),
+# which silently drops that rule until the next full `systemctl restart
+# fail2ban` re-adds it. The underlying ipset (and its banned-IP members)
+# survives a reload fine - it's created via the raw `ipset` command, not
+# firewalld's own bookkeeping - only the enforcement RULE is reload-fragile.
+# Found live: an unrelated reload (closing ports 110/143 in step 20) left
+# 106+9 already-banned IPs unblocked for several minutes with no error
+# anywhere, until the next fail2ban restart happened to paper over it.
+# Also narrows the block from all ports (0:65535, fail2ban's own fallback
+# when no port= is set anywhere for an unrecognized custom jail name) to
+# port 25 only - these two jails are postfix/SMTP-specific (see their own
+# filter comments above), the same scoping every other jail here already
+# gets.
 if [[ "$banaction" == "firewallcmd-ipset" ]]; then
-    firewalld_jail_sets postfix-sasl=25,465,587,110,143,993,995 postfix-smtp-auth=25,465,587 nginx-botsearch=80,443 nginx-bad-request=80,443 nginx-catchall-scan=80,443 nginx-large-body=80,443 grommunio-admin-web-scan=80,443 grommunio-admin-400=80,443
+    firewalld_jail_sets postfix-sasl=25,465,587,110,143,993,995 postfix-smtp-auth=25,465,587 postfix-abuse=25 postfix-postscreen=25 nginx-botsearch=80,443 nginx-bad-request=80,443 nginx-catchall-scan=80,443 nginx-large-body=80,443 grommunio-admin-web-scan=80,443 grommunio-admin-400=80,443
     firewall-cmd --reload >/dev/null
 fi
 
