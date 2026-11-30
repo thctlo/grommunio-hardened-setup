@@ -225,6 +225,42 @@ if [[ -x "$OCC" ]]; then
             err "[WARN] Could not add $FQDN to trusted_domains - check manually with: sudo -u $OCC_USER php $OCC config:system:get trusted_domains"
         fi
     fi
+
+    # Clean up stale entries left behind by the above (and by whatever
+    # wrote the original garbage "mail." entry - never fully traced,
+    # possibly the postinst itself on an earlier package version):
+    # empty-string slots, the literal known-bad "mail." value, and any
+    # exact duplicate of a value already kept at a lower index. Found
+    # live 2026-11-30: 3 such stale entries (one empty, one "mail.",
+    # one duplicate of the real FQDN) had accumulated and were never
+    # removed, since the check above only ever asks "is the FQDN
+    # present", never "is anything else here wrong". Harmless to
+    # Nextcloud itself (any listed value is accepted either way), just
+    # never-cleaned config. Deletes highest index first - occ
+    # re-numbers the array after each delete, so deleting low-to-high
+    # would shift later indices out from under this loop.
+    local -a td_seen=() td_to_delete=()
+    local td_idx=0 td_val
+    while true; do
+        td_val="$(sudo -u "$OCC_USER" php "$OCC" config:system:get trusted_domains "$td_idx" 2>/dev/null)" || break
+        if [[ -z "$td_val" || "$td_val" == "mail." ]]; then
+            td_to_delete+=("$td_idx")
+        elif printf '%s\n' "${td_seen[@]:-}" | grep -qxF "$td_val"; then
+            td_to_delete+=("$td_idx")
+        else
+            td_seen+=("$td_val")
+        fi
+        td_idx=$((td_idx + 1))
+    done
+    if [[ "${#td_to_delete[@]}" -gt 0 ]]; then
+        local td_del
+        for ((td_del = ${#td_to_delete[@]} - 1; td_del >= 0; td_del--)); do
+            sudo -u "$OCC_USER" php "$OCC" config:system:delete trusted_domains "${td_to_delete[$td_del]}" >/dev/null 2>&1
+        done
+        log "[ OK ] Removed ${#td_to_delete[@]} stale trusted_domains entries (empty/garbage/duplicate)."
+    else
+        log "[ OK ] No stale trusted_domains entries to remove."
+    fi
 else
     err "[WARN] $OCC not found - could not verify trusted_domains."
 fi
