@@ -26,9 +26,10 @@
 # what's actually still wrong - never a blind overwrite of the whole
 # restriction list, in case it's been customized further by hand since.
 #
-# milter_default_action: left at accept (user's own call 2026-10-22) until
-# 2026-11-16, when the user switched it to tempfail instead - see
-# 38-antispam.sh (where it's actually set) for the current reasoning.
+# milter_default_action: accept (user's own call 2026-10-22, reconfirmed
+# 2026-11-30 after a brief, never-actually-applied attempt to switch to
+# tempfail) - see 38-antispam.sh (where it's actually set) for the current
+# reasoning.
 #
 # Second round, same day: diffed against the user's own long-running
 # Debian 7 production main.cf (a different, older mail server the user runs).

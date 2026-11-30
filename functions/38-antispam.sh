@@ -40,12 +40,15 @@
 #
 # Port 11332 is the rspamd milter (grommunio-setup's value).
 #
-# milter_default_action was accept (fail-open: mail that rspamd cannot scan
-# is still accepted unfiltered) until 2026-11-16, the user's own deliberate
-# choice at the time (see the superseded note this replaced in
-# 34-postfix-hardening.sh). Switched to tempfail (fail-closed: mail is
-# deferred, not dropped, for the sender to retry later) - a rspamd outage now
-# safely queues mail instead of letting it through with zero spam filtering.
+# milter_default_action is accept (fail-open: mail that rspamd cannot scan is
+# still accepted unfiltered, not deferred/tempfail). Briefly switched to
+# tempfail on 2026-11-16 (fail-closed reasoning: a rspamd outage would defer
+# mail instead of letting it through unfiltered), but that was never actually
+# applied live - found live 2026-11-30 while auditing this step that the real
+# server had stayed on accept the whole time, and the operator's reconfirmed
+# decision on seeing that is to keep accept as the deliberate, intended
+# default going forward, not tempfail. Do not change this back without
+# discussing it again.
 
 RSPAMD_MILTER="inet:localhost:11332"
 RSPAMD_DKIM_DIR="/var/lib/rspamd/dkim"
@@ -893,7 +896,7 @@ rm -f "$RD_NEW"
 
 # 2. Postfix milter settings
 local pair key want cur
-for pair in "smtpd_milters=$RSPAMD_MILTER" "non_smtpd_milters=$RSPAMD_MILTER" "milter_default_action=tempfail" "milter_protocol=6"; do
+for pair in "smtpd_milters=$RSPAMD_MILTER" "non_smtpd_milters=$RSPAMD_MILTER" "milter_default_action=accept" "milter_protocol=6"; do
     key="${pair%%=*}"; want="${pair#*=}"
     cur="$(postconf -h "$key" 2>/dev/null)"
     if [[ "$cur" != "$want" ]]; then
