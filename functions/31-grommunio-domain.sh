@@ -135,23 +135,45 @@ ensure_admin_hub_mailbox()
 {
 local domain="$1"
 local hub="admin@${domain}"
+local -a hub_aliases=(postmaster hostmaster root webmaster abuse security)
 
 if grommunio-admin user show "$hub" >/dev/null 2>&1; then
-    log "[ OK ] $hub already exists - leaving it as-is."
+    log "[ OK ] $hub already exists."
+    # REAL BUG FOUND 2026-12-01: this used to stop here ("leaving it as-is"),
+    # so an account created before an alias was added to the list above
+    # (or one of the --alias flags simply failing silently at creation
+    # time) never caught up on a later re-run - found live, admin@van-belle.eu
+    # (created 2026-11-14) was missing root/webmaster/security, carrying
+    # only the 3 aliases an earlier version of this list had. Checking and
+    # adding whatever's actually missing, every run, not just at creation.
+    local existing_aliases a missing=0
+    existing_aliases="$(grommunio-admin user query username aliases -f "username=${hub}" 2>/dev/null)"
+    for a in "${hub_aliases[@]}"; do
+        if ! grep -qF "${a}@${domain}" <<< "$existing_aliases"; then
+            grommunio-admin user modify "$hub" --alias "${a}@${domain}" >/dev/null 2>&1 \
+                || die "Could not add missing alias ${a}@${domain} to $hub."
+            missing=$((missing + 1))
+        fi
+    done
+    if [[ "$missing" -gt 0 ]]; then
+        log "[ OK ] Added $missing missing alias(es) to $hub."
+    else
+        log "[ OK ] $hub already has all 6 expected aliases."
+    fi
 else
     log "Creating $hub as the RFC 2142 role-address hub for $domain (shared mailbox, no password by design)..."
+    local -a alias_args=()
+    local a
+    for a in "${hub_aliases[@]}"; do
+        alias_args+=(--alias "${a}@${domain}")
+    done
     grommunio-admin user create "$hub" \
         --status shared \
         --privWeb true --privDav true --privEas true \
-        --alias "postmaster@${domain}" \
-        --alias "hostmaster@${domain}" \
-        --alias "root@${domain}" \
-        --alias "webmaster@${domain}" \
-        --alias "abuse@${domain}" \
-        --alias "security@${domain}" \
+        "${alias_args[@]}" \
         --no-defaults >/dev/null \
         || die "Could not create $hub."
-    log "[ OK ] Created $hub with aliases: postmaster, hostmaster, root, webmaster, abuse, security."
+    log "[ OK ] Created $hub with aliases: ${hub_aliases[*]}."
 fi
 
 local aliases_file="/etc/aliases"
