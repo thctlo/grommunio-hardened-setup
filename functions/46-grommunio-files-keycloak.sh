@@ -196,6 +196,14 @@ fi
 # --check-bearer=1: the Files "add account" with grommunio login sends the
 # Keycloak bearer token to WebDAV; without this Files answers 401.
 # --bearer-provisioning=0: do not create accounts automatically from tokens.
+# --send-id-token-hint=1 (operator decision 2026-11-30, applied live first):
+# without it, logging out of Files does not actually end the shared
+# Keycloak session - the Files session itself still ends correctly either
+# way, but another grommunio app (Web, Chat, ...) using the same Keycloak
+# SSO session could still appear logged in afterwards. Not a security
+# hole, just an incomplete single-logout. Matches what grommunio's own
+# official adaptor (setup-gk-app-g-files, creates the separate
+# "grommunio Keycloak" provider) already sets for its own provider.
 sudo -u "$OCC_USER" php "$OCC" user_oidc:provider "$PROVIDER_ID" \
     --clientid="$CLIENT_ID" \
     --clientsecret="$CLIENT_SECRET" \
@@ -205,7 +213,8 @@ sudo -u "$OCC_USER" php "$OCC" user_oidc:provider "$PROVIDER_ID" \
     --mapping-display-name=name \
     --unique-uid=0 \
     --check-bearer=1 \
-    --bearer-provisioning=0
+    --bearer-provisioning=0 \
+    --send-id-token-hint=1
 unset CLIENT_SECRET
 
 # ============================================================
