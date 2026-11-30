@@ -529,11 +529,20 @@ else
             if [[ -z "$CLIENT_UUID" ]]; then
                 die "Client '$client_id' not found in realm 'grommunio' via kcadm. Keycloak did not set up the client; re-run this step after fixing that."
             else
+                # REAL BUG FOUND 2026-11-30: this used to count ANY mapper of type
+                # 'oidc-audience-mapper', not specifically this client's own
+                # self-audience one. Once the Files audience mapper below exists
+                # (also type oidc-audience-mapper), this check saw ">0" and
+                # permanently skipped creating the self-audience mapper on every
+                # future re-run - found live after the self-audience mapper on
+                # grommunio-web was missing entirely while two Files-audience
+                # mappers (one stray, one managed) already existed, both of that
+                # same generic type. Checking the specific name instead.
                 local existing_mapper
-                existing_mapper="$("$KCADM" get "clients/${CLIENT_UUID}/protocol-mappers/models" -r grommunio 2>/dev/null | grep -c 'oidc-audience-mapper' || true)"
+                existing_mapper="$("$KCADM" get "clients/${CLIENT_UUID}/protocol-mappers/models" -r grommunio 2>/dev/null | grep -c 'grommunio-self-audience' || true)"
 
                 if [[ "${existing_mapper:-0}" -gt 0 ]]; then
-                    log "[ OK ] An audience mapper already exists on '$client_id' — nothing to do."
+                    log "[ OK ] The self-audience mapper already exists on '$client_id' — nothing to do."
                 else
                     log "No audience mapper found — creating one..."
                     local create_out=""
@@ -546,10 +555,11 @@ else
                         die "Creating the audience mapper failed. kcadm said: $create_out"
                     fi
                     # verify by reading it back, never trust the create's exit code alone
+                    # - same name-specific check as above, not the generic type.
                     local recheck_mapper
-                    recheck_mapper="$("$KCADM" get "clients/${CLIENT_UUID}/protocol-mappers/models" -r grommunio 2>/dev/null | grep -c 'oidc-audience-mapper' || true)"
+                    recheck_mapper="$("$KCADM" get "clients/${CLIENT_UUID}/protocol-mappers/models" -r grommunio 2>/dev/null | grep -c 'grommunio-self-audience' || true)"
                     if [[ "${recheck_mapper:-0}" -gt 0 ]]; then
-                        log "[ OK ] Audience mapper verified on '$client_id'."
+                        log "[ OK ] Self-audience mapper verified on '$client_id'."
                         log "Only affects tokens issued from now on — any already-logged-in browser session needs a fresh login to pick it up."
                     else
                         die "Audience mapper was reported created but is not listed on '$client_id'. Check it with kcadm.sh."
