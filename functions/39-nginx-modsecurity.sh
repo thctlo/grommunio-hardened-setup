@@ -733,6 +733,79 @@ EOF
 
     mkdir -p /etc/nginx/modsec
 
+    # REAL BUG FOUND 2026-11-30: SecAuditLog (the Concurrent-mode INDEX
+    # file - one line per transaction, pointing at the per-transaction
+    # detail files under SecAuditLogStorageDir below) is set in the
+    # package's own /etc/nginx/modsecurity.conf, not here in main.conf -
+    # main.conf only overrides Type/Parts/StorageDir, never SecAuditLog
+    # itself, so the package's own value was always the one actually in
+    # effect. The package ships "SecAuditLog /var/log/nginx/modsec_audit.log",
+    # which ALSO matches /etc/logrotate.d/nginx's own "*.log" wildcard -
+    # and logrotate's own rotation of that file (rename-and-recreate, with
+    # a postrotate signal that only nginx's OWN access/error logs listen
+    # for) left the ModSecurity connector holding a stale handle to the
+    # renamed-away file. Found live: stuck since 2026-11-22 (logrotate's
+    # own notifempty then skipped it forever after, since the current path
+    # looked permanently empty) - 8+ days with this jail blind to real
+    # blocks, confirmed via `lsof` showing nginx workers still writing to
+    # the renamed .1 file, not the live path.
+    #
+    # Fixed at the root: renamed the index file itself to
+    # modsec_audit.log.file (deliberately NOT ending in ".log") so it no
+    # longer matches nginx's own wildcard at all - logrotate refuses to
+    # even start if the same exact path is claimed by two separate
+    # stanzas ("duplicate log entry"), confirmed live, so simply adding a
+    # second stanza for the old name was not an option. A dedicated
+    # logrotate stanza (below) now owns this file exclusively, using
+    # copytruncate so the existing file handle never goes stale again -
+    # no postrotate signal needed at all.
+    local MODSEC_PKG_CONF="/etc/nginx/modsecurity.conf"
+    if [[ -f "$MODSEC_PKG_CONF" ]]; then
+        if grep -qxF 'SecAuditLog /var/log/nginx/modsec_audit.log.file' "$MODSEC_PKG_CONF"; then
+            log "[ OK ] SecAuditLog already points at modsec_audit.log.file in $MODSEC_PKG_CONF."
+        else
+            backup_file "$MODSEC_PKG_CONF"
+            sed -i 's|^SecAuditLog /var/log/nginx/modsec_audit\.log$|SecAuditLog /var/log/nginx/modsec_audit.log.file|' "$MODSEC_PKG_CONF"
+            finalize_backup "$MODSEC_PKG_CONF"
+            if grep -qxF 'SecAuditLog /var/log/nginx/modsec_audit.log.file' "$MODSEC_PKG_CONF"; then
+                log "[ OK ] Set SecAuditLog to modsec_audit.log.file in $MODSEC_PKG_CONF (a libnginx-mod-http-modsecurity package conffile - a future package upgrade's conffile prompt could revert this, which is why this is checked/fixed every run)."
+            else
+                die "Could not set SecAuditLog in $MODSEC_PKG_CONF - check it manually, this directive is NOT overridden anywhere else."
+            fi
+        fi
+    else
+        err "[WARN] $MODSEC_PKG_CONF not found - could not verify/fix SecAuditLog."
+    fi
+
+    # Dedicated logrotate stanza for the renamed index file -
+    # copytruncate avoids the whole reopen-signal problem instead of
+    # working around it: the file is never renamed away in the first
+    # place, so there is no stale handle for anything to hold onto.
+    local MODSEC_LOGROTATE="/etc/logrotate.d/modsecurity-audit"
+    local MODSEC_LOGROTATE_WANT
+    MODSEC_LOGROTATE_WANT="$(cat <<'EOF'
+/var/log/nginx/modsec_audit.log.file {
+	daily
+	missingok
+	rotate 14
+	compress
+	delaycompress
+	notifempty
+	copytruncate
+	create 0640 www-data adm
+}
+EOF
+)"
+    if [[ -f "$MODSEC_LOGROTATE" ]] && [[ "$(cat "$MODSEC_LOGROTATE")" == "$MODSEC_LOGROTATE_WANT" ]]; then
+        log "[ OK ] $MODSEC_LOGROTATE already correct."
+    else
+        [[ -f "$MODSEC_LOGROTATE" ]] && backup_file "$MODSEC_LOGROTATE"
+        echo "$MODSEC_LOGROTATE_WANT" > "$MODSEC_LOGROTATE"
+        chmod 0644 "$MODSEC_LOGROTATE"
+        finalize_backup "$MODSEC_LOGROTATE"
+        log "[ OK ] Wrote $MODSEC_LOGROTATE (copytruncate - the index file's handle never goes stale)."
+    fi
+
     # SecAuditLogStorageDir target for the Concurrent audit log above -
     # must exist and be writable by the nginx worker (www-data) before
     # the first reload, or ModSecurity silently fails to write there.
@@ -1060,7 +1133,7 @@ EOF
 [nginx-modsecurity]
 enabled = true
 backend = auto
-logpath = /var/log/nginx/modsec_audit.log
+logpath = /var/log/nginx/modsec_audit.log.file
 port = 80,443,8080,8443
 banaction = ${banaction}
 # bantime widened to 24h (2026-11-05, same reasoning as postfix-smtp-auth's
