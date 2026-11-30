@@ -47,7 +47,37 @@
 
 step_grommunio_files_keycloak()
 {
+# ============================================================
+# DISABLED (operator decision 2026-11-30): this step's own OIDC
+# provider ("grommunio", a second user_oidc entry alongside
+# grommunio's own automatically-maintained "grommunio Keycloak" one)
+# created a confusing DUPLICATE SSO button on the Files login page -
+# both pointed at the exact same Keycloak client (grommunio-files),
+# just with slightly different settings (scope, sendIdTokenHint).
+# grommunio's own adaptor (setup-gk-app-g-files, triggered
+# automatically by a dpkg trigger on grommunio-files/grommunio-auth
+# changes - see client_setup_all in
+# /usr/share/grommunio-pkg-bits/scripts/setup-gk-client-files) already
+# provides working Keycloak SSO on its own, with equivalent settings
+# (uniqueUid=0, same mapping-uid, checkBearer=1, and now also
+# sendIdTokenHint=1 - all confirmed matching after this decision).
+# Operator chose to rely on that single, vendor-maintained provider
+# instead of running two in parallel. This step's own provider
+# ("grommunio", id 2 on testvps) was deleted live 2026-11-30 - with
+# only one provider left, Nextcloud now redirects straight to
+# Keycloak's login page instead of showing a two-button choice
+# screen, confirmed live.
+#
+# This function is kept, not deleted, in case this decision is ever
+# revisited (e.g. if the additive "keep the local password form too"
+# behavior this step provides - unlike grommunio's own adaptor, which
+# disables it - becomes wanted again). Remove this return to re-enable.
+log "[ OK ] Skipped - relying on grommunio's own automatic Keycloak SSO provider for Files instead (operator decision 2026-11-30). See this function's own comment to re-enable."
+return 0
+
+# shellcheck disable=SC2317
 require_cmd systemctl
+# shellcheck disable=SC2317
 require_cmd curl
 
 # ============================================================
