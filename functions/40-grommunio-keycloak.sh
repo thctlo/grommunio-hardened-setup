@@ -60,6 +60,7 @@ require_cmd apt-get
 require_cmd systemctl
 require_cmd curl
 require_cmd debconf-set-selections
+require_cmd jq
 
 # ============================================================
 # Preconditions
@@ -523,6 +524,45 @@ else
         echo "    -s 'config.\"access.token.claim\"=true' -s 'config.\"introspection.token.claim\"=true'"
     else
         if "$KCADM" config credentials --server http://localhost:9080/auth --realm master --user admin --password "$ADMIN_PASSWORD" >/dev/null 2>&1; then
+            # REAL BUG FOUND 2026-12-02, surfaced by an ordinary apt upgrade:
+            # grommunio-auth's own postinst (setup-grommunio-auth's
+            # service_account_setup()) only grants its service account
+            # ("service-account-grommunio-auth") the realm-management roles
+            # "manage-realm"+"manage-clients" INSIDE the `if [ -z "$CID" ]`
+            # branch - i.e. only at the moment the client is first created.
+            # The script's own comment next to that grant says exactly why
+            # manage-realm is needed: "Keycloak 26.8.2 changed things, to
+            # access protocol-mappers, role must have 'manage-realm'
+            # access" - but a service account created by an OLDER version of
+            # this same package, before that comment/fix existed, never
+            # gets the missing role on a later upgrade; the grant code
+            # simply never runs again for an already-existing client. Found
+            # live: grommunio-auth 10.10's postinst logged "HTTP 401
+            # Unauthorized" on every upgrade from then on, because its own
+            # client-credentials login works fine but every subsequent
+            # realm-management call it tries gets rejected - confirmed via
+            # this exact role being the only one missing, confirmed fixed
+            # live by adding it by hand. This is a standing gap in
+            # grommunio's own package, not just a one-off - re-checked and
+            # re-fixed every run, idempotent.
+            local SA_MISSING_ROLES
+            SA_MISSING_ROLES="$("$KCADM" get-roles -r grommunio --uusername service-account-grommunio-auth --cclientid realm-management 2>/dev/null | jq -r '.[].name' 2>/dev/null)"
+            if grep -qxF 'manage-realm' <<< "$SA_MISSING_ROLES"; then
+                log "[ OK ] grommunio-auth's service account already has manage-realm."
+            else
+                if "$KCADM" add-roles -r grommunio --uusername service-account-grommunio-auth \
+                    --cclientid realm-management --rolename manage-realm >/dev/null 2>&1; then
+                    SA_MISSING_ROLES="$("$KCADM" get-roles -r grommunio --uusername service-account-grommunio-auth --cclientid realm-management 2>/dev/null | jq -r '.[].name' 2>/dev/null)"
+                    if grep -qxF 'manage-realm' <<< "$SA_MISSING_ROLES"; then
+                        log "[ OK ] Added the missing manage-realm role to grommunio-auth's service account (was causing 'HTTP 401 Unauthorized' on every grommunio-auth package upgrade)."
+                    else
+                        err "[WARN] add-roles reported success but manage-realm is still not listed for grommunio-auth's service account - check by hand."
+                    fi
+                else
+                    err "[WARN] Could not add the missing manage-realm role to grommunio-auth's service account - check by hand: $KCADM add-roles -r grommunio --uusername service-account-grommunio-auth --cclientid realm-management --rolename manage-realm"
+                fi
+            fi
+
             local CLIENT_UUID
             CLIENT_UUID="$("$KCADM" get clients -r grommunio -q "clientId=${client_id}" --fields id 2>/dev/null | grep -oE '"[a-f0-9-]{36}"' | tr -d '"')"
 
